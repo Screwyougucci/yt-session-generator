@@ -391,14 +391,31 @@ class PotokenExtractor:
             # This runs outside the event listener so its CDP response can be read.
             if not post_data and self._active_tab is not None:
                 try:
-                    post_data = await self._active_tab.send(
+                    post_data_result = await self._active_tab.send(
                         zd.cdp.network.get_request_post_data(event.request_id)
+                    )
+                    # CDP returns a typed GetRequestPostData result, not the
+                    # raw string. Normalize both camelCase and snake_case
+                    # generated-client variants before JSON parsing.
+                    post_data = getattr(
+                        post_data_result,
+                        "post_data",
+                        getattr(post_data_result, "postData", post_data_result),
                     )
                 except Exception as exc:
                     logger.warning(
                         "player POST was observed but its body could not be read: %s",
                         type(exc).__name__,
                     )
+
+            if isinstance(post_data, bytes):
+                post_data = post_data.decode("utf-8", errors="replace")
+            if not isinstance(post_data, str):
+                logger.warning(
+                    "player POST body has unexpected type: %s",
+                    type(post_data).__name__,
+                )
+                post_data = None
 
             token_info, reason = self._parse_token_payload(post_data)
             if token_info is None:
