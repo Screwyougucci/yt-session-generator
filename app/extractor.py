@@ -177,7 +177,7 @@ class PotokenExtractor:
                 logger.info("starting Chromium")
                 browser = await zd.start(
                     headless=False,
-                    no_sandbox=True,
+                    sandbox=False,
                     browser_executable_path=self.browser_path or None,
                     user_data_dir=self.profile_path,
                     browser_args=[
