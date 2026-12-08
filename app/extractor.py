@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import gzip
 import json
 import logging
 import os
@@ -433,7 +434,26 @@ class PotokenExtractor:
                         type(exc).__name__,
                     )
 
-            if isinstance(post_data, bytes):
+            request_headers = getattr(request, "headers", {}) or {}
+            content_encoding = (
+                request_headers.get("content-encoding")
+                or request_headers.get("Content-Encoding")
+                or ""
+            ).lower()
+            if content_encoding == "gzip" and post_data:
+                try:
+                    compressed_body = (
+                        post_data if isinstance(post_data, bytes)
+                        else post_data.encode("latin-1")
+                    )
+                    post_data = gzip.decompress(compressed_body).decode("utf-8")
+                except (OSError, UnicodeEncodeError, UnicodeDecodeError) as exc:
+                    logger.warning(
+                        "could not decompress gzip player POST body: %s",
+                        type(exc).__name__,
+                    )
+                    post_data = None
+            elif isinstance(post_data, bytes):
                 post_data = post_data.decode("utf-8", errors="replace")
             if not isinstance(post_data, str):
                 logger.warning(
