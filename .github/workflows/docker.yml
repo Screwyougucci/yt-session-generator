@@ -58,6 +58,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Run generator container smoke test
+        timeout-minutes: 5
         env:
           IMAGE: ghcr.io/${{ steps.lowercase.outputs.repository }}
           IMAGE_TAG: ${{ steps.meta.outputs.version }}
@@ -81,7 +82,7 @@ jobs:
           # Wait for the FastAPI process and health endpoint.
           health_ready=0
           for attempt in $(seq 1 60); do
-            if curl --silent --show-error --fail http://127.0.0.1:8080/health --output /tmp/generator-health.json; then
+            if curl --silent --show-error --fail --max-time 5 http://127.0.0.1:8080/health --output /tmp/generator-health.json; then
               health_ready=1
               break
             fi
@@ -104,7 +105,7 @@ jobs:
           # Wait up to 120 seconds for an actual YouTube-bound token.
           token_ready=0
           for attempt in $(seq 1 60); do
-            curl --silent --show-error --fail http://127.0.0.1:8080/health --output /tmp/generator-health.json
+            curl --silent --show-error --fail --max-time 5 http://127.0.0.1:8080/health --output /tmp/generator-health.json
             if python3 -c 'import json,sys; sys.exit(0 if json.load(open("/tmp/generator-health.json")).get("token_ready") is True else 1)'; then
               token_ready=1
               break
@@ -115,11 +116,11 @@ jobs:
           if [ "$token_ready" -ne 1 ]; then
             echo "::error::Chromium did not generate a validated token within 120 seconds."
             echo "Final extractor diagnostics (safe fields only):"
-            curl --silent --show-error http://127.0.0.1:8080/health | python3 -m json.tool || true
+            curl --silent --show-error --max-time 5 http://127.0.0.1:8080/health | python3 -m json.tool || true
             exit 1
           fi
 
-          curl --silent --show-error --fail --request POST \
+          curl --silent --show-error --fail --max-time 5 --request POST \
             http://127.0.0.1:8080/get_pot --output /tmp/generator-session.json
 
           python3 - <<'PY'
