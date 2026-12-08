@@ -64,7 +64,7 @@ jobs:
           PACKAGE_NAME: yt-session-generator
         run: |
           curl --fail-with-body --silent --show-error \
-            --request PUT \
+            --request PATCH \
             --header "Accept: application/vnd.github+json" \
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "X-GitHub-Api-Version: 2022-11-28" \
