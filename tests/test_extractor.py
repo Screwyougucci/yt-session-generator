@@ -57,7 +57,7 @@ class TokenPayloadTests(unittest.TestCase):
         self.assertIsNone(token)
         self.assertEqual(reason, "visitor_data_missing")
 
-    def test_short_po_token_is_rejected(self):
+    def test_short_nonempty_po_token_is_accepted_per_cobalt_contract(self):
         payload = json.dumps(
             {
                 "context": {
@@ -72,8 +72,21 @@ class TokenPayloadTests(unittest.TestCase):
         )
         token, reason = PotokenExtractor._parse_token_payload(payload)
 
+        self.assertIsNotNone(token)
+        self.assertEqual(reason, "ok")
+        self.assertEqual(token.potoken, "too-short")
+
+
+    def test_empty_po_token_is_rejected(self):
+        payload = json.dumps(
+            {
+                "context": {"client": {"visitorData": self.visitor_data}},
+                "serviceIntegrityDimensions": {"poToken": ""},
+            }
+        )
+        token, reason = PotokenExtractor._parse_token_payload(payload)
         self.assertIsNone(token)
-        self.assertEqual(reason, "po_token_too_short")
+        self.assertEqual(reason, "po_token_missing")
 
     def test_cobalt_response_uses_expected_field_names(self):
         token, reason = PotokenExtractor._parse_token_payload(self.payload())
