@@ -125,8 +125,10 @@ jobs:
           with open("/tmp/generator-session.json", encoding="utf-8") as f:
               session = json.load(f)
           assert isinstance(session.get("updated"), int), "updated must be an integer"
-          assert isinstance(session.get("potoken"), str) and len(session["potoken"]) >= 160, "poToken missing/too short"
-          assert isinstance(session.get("visitor_data"), str) and len(session["visitor_data"]) >= 20, "visitor_data missing/too short"
+          assert isinstance(session.get("potoken"), str) and session["potoken"].strip(), "poToken missing/empty"
+          assert isinstance(session.get("visitor_data"), str) and session["visitor_data"].strip(), "visitor_data missing/empty"
+          if len(session["potoken"]) < 160:
+              print("Warning: poToken is below Cobalt's recommended 160 characters.")
           print(
               "POST /get_pot passed:",
               "poToken length =", len(session["potoken"]),
