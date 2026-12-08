@@ -57,6 +57,7 @@ class PotokenExtractor:
         self._recent_network_paths: list[str] = []
         self._last_page_diagnostic: Optional[str] = None
         self._last_player_state: Optional[str] = None
+        self._last_player_request_meta: Optional[str] = None
         self._player_requests_seen = 0
         self._player_post_requests_seen = 0
         self._invalid_payloads_seen = 0
@@ -76,6 +77,7 @@ class PotokenExtractor:
             "recent_network_paths": self._recent_network_paths[-15:],
             "last_page_diagnostic": self._last_page_diagnostic,
             "last_player_state": self._last_player_state,
+            "last_player_request_meta": self._last_player_request_meta,
             "player_requests_seen": self._player_requests_seen,
             "player_post_requests_seen": self._player_post_requests_seen,
             "invalid_payloads_seen": self._invalid_payloads_seen,
@@ -170,6 +172,7 @@ class PotokenExtractor:
         self._recent_network_paths.clear()
         self._last_page_diagnostic = None
         self._last_player_state = None
+        self._last_player_request_meta = None
         self._player_requests_seen = 0
         self._player_post_requests_seen = 0
         self._invalid_payloads_seen = 0
@@ -387,6 +390,17 @@ class PotokenExtractor:
         if request.method != "POST":
             return
 
+        headers = getattr(request, "headers", {}) or {}
+        raw_post_data = getattr(request, "post_data", None)
+        raw_preview = raw_post_data if isinstance(raw_post_data, str) else ""
+        self._last_player_request_meta = json.dumps({
+            "content_type": headers.get("content-type") or headers.get("Content-Type"),
+            "content_encoding": headers.get("content-encoding") or headers.get("Content-Encoding"),
+            "has_post_data": getattr(request, "has_post_data", None),
+            "post_data_type": type(raw_post_data).__name__,
+            "post_data_length": len(raw_preview),
+            "post_data_prefix_codes": [ord(ch) for ch in raw_preview[:8]],
+        })
         self._player_post_requests_seen += 1
         self._loop.create_task(self._process_player_request(event))
 
