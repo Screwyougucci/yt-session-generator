@@ -41,22 +41,28 @@ sway &
 sway_pid=$!
 
 # wait for sway to start and get the display socket
+# WAYLAND_DISPLAY must be the socket NAME (for example "wayland-1"),
+# not its absolute path. Wayland clients resolve it under XDG_RUNTIME_DIR.
 echo "Waiting for sway to start..."
 retry_count=0
-max_retries=5
-set +e
-while [ -z "$WAYLAND_DISPLAY" ] && [ $retry_count -lt $max_retries ]; do
-    sleep 1
-    WAYLAND_DISPLAY=$(find "$XDG_RUNTIME_DIR"/wayland-* | head -n 1)
-    ((retry_count++))
+max_retries=30
+while [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$retry_count" -lt "$max_retries" ]; do
+    socket_path=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -print -quit 2>/dev/null || true)
+    if [ -n "$socket_path" ]; then
+        WAYLAND_DISPLAY=$(basename "$socket_path")
+    else
+        sleep 1
+        retry_count=$((retry_count + 1))
+    fi
 done
-set -e
 
-if [ -z "$WAYLAND_DISPLAY" ]; then
-    echo "fatal: Sway not started! (display socket not found in $XDG_RUNTIME_DIR/wayland-*)"
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "fatal: Sway not started! (display socket not found in $XDG_RUNTIME_DIR)"
+    echo "Sway process status:"
+    ps -p "$sway_pid" -o pid=,stat=,args= || true
     exit 1
 fi
-echo "Found WAYLAND_DISPLAY socket: $WAYLAND_DISPLAY"
+echo "Found Wayland display: $WAYLAND_DISPLAY (runtime dir: $XDG_RUNTIME_DIR)"
 export WAYLAND_DISPLAY
 
 # run the command provided by argument in the graphical session
