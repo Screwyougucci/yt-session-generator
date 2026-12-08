@@ -2,6 +2,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass
 from tempfile import mkdtemp
@@ -9,37 +10,69 @@ from typing import Optional
 
 import zendriver as zd
 
-logger = logging.getLogger('extractor')
+logger = logging.getLogger("extractor")
+
+PLAYER_URL_FRAGMENT = "/youtubei/v1/player"
+EMBED_URL = (
+    "https://www.youtube.com/embed/jNQXAC9IVRw"
+    "?autoplay=0&playsinline=1&enablejsapi=1&rel=0"
+)
+MIN_PO_TOKEN_LENGTH = 160
+MIN_VISITOR_DATA_LENGTH = 20
 
 
-@dataclass
+@dataclass(frozen=True)
 class TokenInfo:
     updated: int
     potoken: str
     visitor_data: str
 
+    def to_dict(self) -> dict[str, int | str]:
+        return dataclasses.asdict(self)
+
     def to_json(self) -> str:
-        as_dict = dataclasses.asdict(self)
-        as_json = json.dumps(as_dict)
-        return as_json
+        return json.dumps(self.to_dict())
 
 
 class PotokenExtractor:
-
-    def __init__(self, loop: asyncio.AbstractEventLoop,
-                 update_interval: float = 3600,
-                 browser_path: str = "/usr/bin/chromium") -> None:
-        self.update_interval: float = update_interval
-        self.browser_path: str = browser_path
-        self.profile_path = mkdtemp()
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        update_interval: float = 3600,
+        browser_path: str = "/usr/bin/chromium",
+    ) -> None:
+        self.update_interval = update_interval
+        self.browser_path = browser_path
+        self.profile_path = mkdtemp(prefix="gc-video-potoken-")
         self._loop = loop
         self._token_info: Optional[TokenInfo] = None
-        self._ongoing_update: asyncio.Lock = asyncio.Lock()
-        self._extraction_done: asyncio.Event = asyncio.Event()
-        self._update_requested: asyncio.Event = asyncio.Event()
+        self._ongoing_update = asyncio.Lock()
+        self._extraction_done = asyncio.Event()
+        self._update_requested = asyncio.Event()
+        self._active_tab: Optional[zd.Tab] = None
+        self._last_attempt: Optional[int] = None
+        self._last_success: Optional[int] = None
+        self._last_error: Optional[str] = None
+        self._player_requests_seen = 0
+        self._player_post_requests_seen = 0
+        self._invalid_payloads_seen = 0
+        self._last_player_response_status: Optional[int] = None
 
     def get(self) -> Optional[TokenInfo]:
         return self._token_info
+
+    def status(self) -> dict[str, object]:
+        return {
+            "status": "ok",
+            "token_ready": self._token_info is not None,
+            "last_attempt": self._last_attempt,
+            "last_success": self._last_success,
+            "last_error": self._last_error,
+            "player_requests_seen": self._player_requests_seen,
+            "player_post_requests_seen": self._player_post_requests_seen,
+            "invalid_payloads_seen": self._invalid_payloads_seen,
+            "last_player_response_status": self._last_player_response_status,
+        }
 
     async def run_once(self) -> Optional[TokenInfo]:
         await self._update()
@@ -49,127 +82,264 @@ class PotokenExtractor:
         await self._update()
         while True:
             try:
-                await asyncio.wait_for(self._update_requested.wait(), timeout=self.update_interval)
-                logger.debug('initiating force update')
+                await asyncio.wait_for(
+                    self._update_requested.wait(),
+                    timeout=self.update_interval,
+                )
+                logger.info("immediate token refresh requested")
             except asyncio.TimeoutError:
-                logger.debug('initiating scheduled update')
+                logger.info("scheduled token refresh starting")
             await self._update()
             self._update_requested.clear()
 
     def request_update(self) -> bool:
-        """Request immediate update, return False if update request is already set"""
-        if self._ongoing_update.locked():
-            logger.debug('update process is already running')
-            return False
-        if self._update_requested.is_set():
-            logger.debug('force update has already been requested')
+        """Queue an immediate refresh unless one is already running or queued."""
+        if self._ongoing_update.locked() or self._update_requested.is_set():
             return False
         self._loop.call_soon_threadsafe(self._update_requested.set)
-        logger.debug('force update requested')
         return True
 
     @staticmethod
-    def _extract_token(request: zd.cdp.network.Request) -> Optional[TokenInfo]:
-        post_data = request.post_data
+    def _parse_token_payload(
+        post_data: Optional[str],
+    ) -> tuple[Optional[TokenInfo], str]:
+        if not post_data:
+            return None, "missing_post_data"
+
         try:
-            post_data_json = json.loads(post_data)
-            visitor_data = post_data_json['context']['client']['visitorData']
-            potoken = post_data_json['serviceIntegrityDimensions']['poToken']
-        except (json.JSONDecodeError, TypeError, KeyError) as e:
-            logger.warning(f'failed to extract token from request: {type(e)}, {e}')
-            return None
-        token_info = TokenInfo(
-            updated=int(time.time()),
-            potoken=potoken,
-            visitor_data=visitor_data
+            payload = json.loads(post_data)
+        except (json.JSONDecodeError, TypeError):
+            return None, "invalid_json"
+
+        if not isinstance(payload, dict):
+            return None, "invalid_payload_type"
+
+        context = payload.get("context")
+        client = context.get("client") if isinstance(context, dict) else None
+        dimensions = payload.get("serviceIntegrityDimensions")
+
+        visitor_data = (
+            client.get("visitorData") if isinstance(client, dict) else None
         )
-        return token_info
+        potoken = (
+            dimensions.get("poToken") if isinstance(dimensions, dict) else None
+        )
+
+        if not isinstance(visitor_data, str) or not visitor_data.strip():
+            return None, "visitor_data_missing"
+        if len(visitor_data) < MIN_VISITOR_DATA_LENGTH:
+            return None, "visitor_data_too_short"
+        if not isinstance(potoken, str) or not potoken.strip():
+            return None, "po_token_missing"
+        if len(potoken) < MIN_PO_TOKEN_LENGTH:
+            return None, "po_token_too_short"
+
+        return (
+            TokenInfo(
+                updated=int(time.time()),
+                potoken=potoken,
+                visitor_data=visitor_data,
+            ),
+            "ok",
+        )
 
     async def _update(self) -> None:
+        self._last_attempt = int(time.time())
+        self._last_error = None
+        self._player_requests_seen = 0
+        self._player_post_requests_seen = 0
+        self._invalid_payloads_seen = 0
+        self._last_player_response_status = None
+
         try:
-            await asyncio.wait_for(self._perform_update(), timeout=600)
+            await asyncio.wait_for(self._perform_update(), timeout=180)
         except asyncio.TimeoutError:
-            logger.error('update failed: hard limit timeout exceeded. Browser might be failing to start properly')
+            self._last_error = "browser_update_hard_timeout"
+            logger.error(
+                "token refresh failed: browser update exceeded 180 seconds"
+            )
+        except Exception as exc:
+            self._last_error = f"browser_update_failed:{type(exc).__name__}"
+            logger.exception("token refresh failed during browser operation")
 
     async def _perform_update(self) -> None:
         if self._ongoing_update.locked():
-            logger.debug('update is already in progress')
+            logger.info("token refresh skipped: another refresh is running")
             return
 
         async with self._ongoing_update:
-            logger.info('update started')
+            browser: Optional[zd.Browser] = None
             self._extraction_done.clear()
+            self._active_tab = None
+            logger.info("token refresh started")
+
             try:
-                browser = await zd.start(headless=False,
-                                               # browser_connection_timeout=5,
-                                               # browser_connection_max_tries=10,
-                                               # no_sandbox=True,
-                                               browser_executable_path=self.browser_path,
-                                               user_data_dir=self.profile_path,
-                                               browser_args=[
-                                                   "--enable-features=UseOzonePlatform",
-                                                   "--ozone-platform=wayland",
-                                                   "--disable-dev-shm-usage",
-                                                   "--disable-notifications",
-                                                   "--disable-popup-blocking",
-                                                   "--disable-session-crashed-bubble",
-                                                   "--disable-features=IsolateOrigins,site-per-process",
-                                                   "--disable-search-engine-choice-screen",
-                                                   "--disable-renderer-backgrounding",
-                                                   "--disable-background-networking",
-                                                   "--disable-backgrounding-occluded-windows",
-                                                   "--disable-component-update",
-                                                   "--disable-breakpad",
-                                                   "--disable-infobars",
-                                                   "--password-store=basic",
-                                                   "--no-pings",
-                                                   "--homepage=about:blank",
-                                                   "--no-service-autorun",
-                                                   "--no-first-run",
-                                                   "--disable-fre",
-                                                   "--no-default-browser-check"
-                                                ])
-            except FileNotFoundError as e:
-                msg = "could not find Chromium. Make sure it's installed or provide direct path to the executable"
-                raise FileNotFoundError(msg) from e
-            tab = browser.main_tab
-            tab.add_handler(zd.cdp.network.RequestWillBeSent, self._send_handler)
-            await tab.get('https://www.youtube.com/embed/jNQXAC9IVRw')
-            player_clicked = await self._click_on_player(tab)
-            if player_clicked:
-                await self._wait_for_handler()
-            await tab.close()
-            await browser.stop()
+                logger.info("starting Chromium")
+                browser = await zd.start(
+                    headless=False,
+                    no_sandbox=True,
+                    browser_executable_path=self.browser_path or None,
+                    user_data_dir=self.profile_path,
+                    browser_args=[
+                        "--enable-features=UseOzonePlatform",
+                        "--ozone-platform=wayland",
+                        "--disable-dev-shm-usage",
+                        "--disable-notifications",
+                        "--disable-popup-blocking",
+                        "--disable-session-crashed-bubble",
+                        "--disable-features=IsolateOrigins,site-per-process",
+                        "--disable-search-engine-choice-screen",
+                        "--disable-renderer-backgrounding",
+                        "--disable-backgrounding-occluded-windows",
+                        "--disable-breakpad",
+                        "--disable-infobars",
+                        "--password-store=basic",
+                        "--no-pings",
+                        "--homepage=about:blank",
+                        "--no-service-autorun",
+                        "--no-first-run",
+                        "--disable-fre",
+                        "--no-default-browser-check",
+                    ],
+                )
+                logger.info("Chromium started")
+
+                tab = browser.main_tab
+                self._active_tab = tab
+
+                # CDP does not deliver Network events until Network.enable is sent.
+                await tab.send(
+                    zd.cdp.network.enable(max_post_data_size=1024 * 1024)
+                )
+                tab.add_handler(
+                    zd.cdp.network.RequestWillBeSent,
+                    self._send_handler,
+                )
+                tab.add_handler(
+                    zd.cdp.network.ResponseReceived,
+                    self._response_handler,
+                )
+                logger.info("CDP Network domain enabled; capture listeners ready")
+
+                logger.info("opening YouTube embedded player")
+                await tab.get(EMBED_URL)
+                logger.info("YouTube embed navigation completed")
+
+                player_clicked = await self._click_on_player(tab)
+                if not player_clicked:
+                    self._last_error = "youtube_player_not_found_or_not_clickable"
+                    logger.warning(
+                        "YouTube player did not expose a clickable play control"
+                    )
+                    return
+
+                logger.info("YouTube play control clicked; waiting for player POST")
+                captured = await self._wait_for_handler(timeout=45)
+                if not captured and self._last_error is None:
+                    self._last_error = "player_post_not_captured"
+            finally:
+                self._active_tab = None
+                if browser is not None:
+                    try:
+                        await browser.stop()
+                        logger.info("Chromium stopped")
+                    except Exception:
+                        logger.exception("error while stopping Chromium")
 
     @staticmethod
     async def _click_on_player(tab: zd.Tab) -> bool:
-        try:
-            player = await tab.select('#movie_player', 10)
-        except asyncio.TimeoutError:
-            logger.warning('update failed: unable to locate video player on the page')
-            return False
-        else:
-            await player.click()
-            return True
+        selectors = (
+            "#movie_player .ytp-large-play-button",
+            "#movie_player .ytp-play-button",
+            "#movie_player",
+        )
+        for selector in selectors:
+            try:
+                player = await tab.select(selector, 12)
+                await player.click()
+                logger.info("clicked YouTube player control: %s", selector)
+                return True
+            except asyncio.TimeoutError:
+                continue
+            except Exception as exc:
+                logger.debug(
+                    "player selector %s unavailable: %s",
+                    selector,
+                    type(exc).__name__,
+                )
+        return False
 
-    async def _wait_for_handler(self) -> bool:
+    async def _wait_for_handler(self, timeout: float) -> bool:
         try:
-            await asyncio.wait_for(self._extraction_done.wait(), timeout=30)
+            await asyncio.wait_for(self._extraction_done.wait(), timeout=timeout)
         except asyncio.TimeoutError:
-            logger.warning('update failed: timeout waiting for outgoing API request')
+            logger.warning(
+                "player token capture timed out: player_requests=%d "
+                "player_post_requests=%d invalid_payloads=%d",
+                self._player_requests_seen,
+                self._player_post_requests_seen,
+                self._invalid_payloads_seen,
+            )
             return False
-        else:
-            logger.info('update was succeessful')
-            return True
 
-    async def _send_handler(self, event: zd.cdp.network.RequestWillBeSent) -> None:
-        if not event.request.method == 'POST':
+        logger.info("token capture and validation completed")
+        return True
+
+    async def _send_handler(
+        self,
+        event: zd.cdp.network.RequestWillBeSent,
+    ) -> None:
+        request = event.request
+        if PLAYER_URL_FRAGMENT not in request.url:
             return
-        if '/youtubei/v1/player' not in event.request.url:
+
+        self._player_requests_seen += 1
+        if request.method != "POST":
             return
-        token_info = self._extract_token(event.request)
+
+        self._player_post_requests_seen += 1
+        post_data = getattr(request, "post_data", None)
+
+        # Some Chromium/CDP versions omit postData from RequestWillBeSent.
+        # Ask CDP for the body by request ID rather than silently discarding it.
+        if not post_data and self._active_tab is not None:
+            try:
+                post_data = await self._active_tab.send(
+                    zd.cdp.network.get_request_post_data(event.request_id)
+                )
+            except Exception as exc:
+                logger.warning(
+                    "player POST was observed but its body could not be read: %s",
+                    type(exc).__name__,
+                )
+
+        token_info, reason = self._parse_token_payload(post_data)
         if token_info is None:
+            self._invalid_payloads_seen += 1
+            self._last_error = f"player_payload_rejected:{reason}"
+            logger.warning("player POST did not contain a valid token: %s", reason)
             return
-        logger.info(f'new token: {token_info.to_json()}')
+
         self._token_info = token_info
+        self._last_success = token_info.updated
+        self._last_error = None
+        # Never log poToken or visitor_data values.
+        logger.info(
+            "token captured and validated (poToken_length=%d visitor_data_length=%d)",
+            len(token_info.potoken),
+            len(token_info.visitor_data),
+        )
         self._extraction_done.set()
+
+    async def _response_handler(
+        self,
+        event: zd.cdp.network.ResponseReceived,
+    ) -> None:
+        if PLAYER_URL_FRAGMENT not in event.response.url:
+            return
+
+        self._last_player_response_status = int(event.response.status)
+        logger.info(
+            "YouTube player endpoint responded with HTTP %d",
+            self._last_player_response_status,
+        )
