@@ -18,7 +18,6 @@ EMBED_URL = (
     "?autoplay=0&playsinline=1&enablejsapi=1&rel=0"
 )
 MIN_PO_TOKEN_LENGTH = 160
-MIN_VISITOR_DATA_LENGTH = 20
 
 
 @dataclass(frozen=True)
@@ -127,12 +126,13 @@ class PotokenExtractor:
 
         if not isinstance(visitor_data, str) or not visitor_data.strip():
             return None, "visitor_data_missing"
-        if len(visitor_data) < MIN_VISITOR_DATA_LENGTH:
-            return None, "visitor_data_too_short"
         if not isinstance(potoken, str) or not potoken.strip():
             return None, "po_token_missing"
+
         if len(potoken) < MIN_PO_TOKEN_LENGTH:
-            return None, "po_token_too_short"
+            logger.warning(
+                "poToken is shorter than Cobalt's recommended 160 characters"
+            )
 
         return (
             TokenInfo(
