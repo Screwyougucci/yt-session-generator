@@ -1,9 +1,10 @@
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import Response, PlainTextResponse, RedirectResponse
-import logging
-import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 import asyncio
+import logging
+import os
 import sys
+import uvicorn
 
 from app.extractor import PotokenExtractor
 
@@ -13,7 +14,6 @@ except ImportError:
     uvloop = None
 
 logger = logging.getLogger("server")
-
 api = FastAPI()
 
 
@@ -21,11 +21,26 @@ api = FastAPI()
 async def handle_headless_error(request: Request, call_next):
     try:
         return await call_next(request)
-    except Exception as e:
-        if "HEADLESS-1" in str(e):
+    except Exception as exc:
+        if "HEADLESS-1" in str(exc):
             logger.warning("Ignoring HEADLESS-1 config error, continuing operation")
             return PlainTextResponse("Service available", status_code=200)
         raise
+
+
+def _token_response(request: Request):
+    extractor: PotokenExtractor = request.app.state.potoken_extractor
+    token = extractor.get()
+    if token is None:
+        return PlainTextResponse(
+            content="Token has not yet been generated; retry shortly.",
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content=token.to_dict(),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @api.get("/")
@@ -33,19 +48,26 @@ async def root():
     return RedirectResponse(url="/token")
 
 
+@api.get("/health")
+async def health(request: Request):
+    extractor: PotokenExtractor = request.app.state.potoken_extractor
+    return JSONResponse(
+        content=extractor.status(),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.post("/get_pot")
+async def get_pot(request: Request):
+    # Cobalt calls this exact route with POST and expects:
+    # { "updated": <unix-seconds>, "potoken": "...", "visitor_data": "..." }
+    return _token_response(request)
+
+
 @api.get("/token")
 async def get_token(request: Request):
-    extractor: PotokenExtractor = request.app.state.potoken_extractor
-    token = extractor.get()
-    if token is None:
-        return PlainTextResponse(
-            content="Token has not yet been generated, try again later.",
-            status_code=503,
-        )
-    return Response(
-            content=token.to_json(),
-            media_type="application/json"
-        )
+    # Retained for compatibility with existing health checks and callers.
+    return _token_response(request)
 
 
 @api.get("/update")
@@ -53,10 +75,13 @@ async def request_update(request: Request):
     extractor: PotokenExtractor = request.app.state.potoken_extractor
     accepted = extractor.request_update()
     if accepted:
-        message = "Update request accepted, new token will be generated soon."
+        message = "Update request accepted; a new token will be generated soon."
     else:
-        message = "Update has already been requested, new token will be generated soon."
-    return PlainTextResponse(content=message)
+        message = "An update is already running or queued."
+    return PlainTextResponse(
+        content=message,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @api.exception_handler(404)
@@ -96,13 +121,11 @@ async def main(
             {extractor_task, server_task},
             return_when=asyncio.FIRST_EXCEPTION,
         )
-
         for task in done:
             if task.cancelled():
                 continue
             if exc := task.exception():
                 raise exc
-
     except (KeyboardInterrupt, asyncio.CancelledError):
         logger.info("Shutdown requested - stopping...")
     finally:
@@ -128,20 +151,18 @@ if __name__ == "__main__":
         uvloop.install()
         logger.info("uvloop installed as the event loop policy.")
 
-    update_interval = 300
-    bind_address = "0.0.0.0"
-    port = 8080
-    # browser_path = "/usr/bin/chromium"
-    browser_path = ""
+    bind_address = os.environ.get("BIND_ADDRESS", "0.0.0.0")
+    port = int(os.environ.get("PORT", "8080"))
+    browser_path = os.environ.get("BROWSER_PATH", "/usr/bin/chromium")
+    update_interval = int(
+        os.environ.get("TOKEN_UPDATE_INTERVAL_SECONDS", "3600")
+    )
 
-    # Set XDG_RUNTIME_DIR to prevent wlr renderer errors
-    import os
-    if not os.environ.get("XDG_RUNTIME_DIR"):
-        os.environ["XDG_RUNTIME_DIR"] = "/tmp/runtime"
-        os.makedirs("/tmp/runtime", exist_ok=True)
-        logger.info("Set XDG_RUNTIME_DIR to /tmp/runtime")
+    os.environ.setdefault("XDG_RUNTIME_DIR", "/tmp")
+    os.makedirs(os.environ["XDG_RUNTIME_DIR"], exist_ok=True)
 
-    logger.info(f"Starting web-server at {bind_address}:{port}")
+    logger.info("Starting token generator web server at %s:%d", bind_address, port)
+    logger.info("Chromium executable configured at %s", browser_path)
 
     try:
         asyncio.run(
@@ -152,6 +173,6 @@ if __name__ == "__main__":
                 browser_path=browser_path,
             )
         )
-    except Exception as e:
-        logger.error(f"Fatal error in startup: {e}", exc_info=True)
+    except Exception as exc:
+        logger.error("Fatal startup error: %s", type(exc).__name__, exc_info=True)
         sys.exit(1)
