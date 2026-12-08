@@ -11,6 +11,7 @@ from typing import Optional
 import zendriver as zd
 
 logger = logging.getLogger("extractor")
+logger.setLevel(logging.INFO)
 
 PLAYER_URL_FRAGMENT = "/youtubei/v1/player"
 EMBED_URL = (
@@ -52,6 +53,9 @@ class PotokenExtractor:
         self._last_attempt: Optional[int] = None
         self._last_success: Optional[int] = None
         self._last_error: Optional[str] = None
+        self._network_requests_seen = 0
+        self._recent_network_paths: list[str] = []
+        self._last_page_diagnostic: Optional[str] = None
         self._player_requests_seen = 0
         self._player_post_requests_seen = 0
         self._invalid_payloads_seen = 0
@@ -67,6 +71,9 @@ class PotokenExtractor:
             "last_attempt": self._last_attempt,
             "last_success": self._last_success,
             "last_error": self._last_error,
+            "network_requests_seen": self._network_requests_seen,
+            "recent_network_paths": self._recent_network_paths[-15:],
+            "last_page_diagnostic": self._last_page_diagnostic,
             "player_requests_seen": self._player_requests_seen,
             "player_post_requests_seen": self._player_post_requests_seen,
             "invalid_payloads_seen": self._invalid_payloads_seen,
@@ -225,6 +232,19 @@ class PotokenExtractor:
                 await tab.get(EMBED_URL)
                 logger.info("YouTube embed navigation completed")
 
+                try:
+                    self._last_page_diagnostic = await tab.evaluate(
+                        "JSON.stringify({url:location.href,title:document.title,readyState:document.readyState,"
+                        "bodyText:(document.body?.innerText||'').slice(0,500),"
+                        "playerExists:!!document.querySelector('#movie_player'),"
+                        "playButtonExists:!!document.querySelector('#movie_player .ytp-large-play-button'),"
+                        "videoExists:!!document.querySelector('video')})"
+                    )
+                    logger.info("YouTube embed page diagnostic: %s", self._last_page_diagnostic)
+                except Exception as exc:
+                    self._last_page_diagnostic = f"page_diagnostic_failed:{type(exc).__name__}"
+                    logger.warning("Could not inspect YouTube embed page: %s", type(exc).__name__)
+
                 player_clicked = await self._click_on_player(tab)
                 if not player_clicked:
                     self._last_error = "youtube_player_not_found_or_not_clickable"
@@ -234,6 +254,16 @@ class PotokenExtractor:
                     return
 
                 logger.info("YouTube play control clicked; waiting for player POST")
+                try:
+                    player_state = await tab.evaluate(
+                        "JSON.stringify({videoReadyState:document.querySelector('video')?.readyState,"
+                        "videoError:document.querySelector('video')?.error?.code||null,"
+                        "playerClass:document.querySelector('#movie_player')?.className||null,"
+                        "playerError:document.querySelector('.ytp-error')?.innerText||null})"
+                    )
+                    logger.info("YouTube player state after click: %s", player_state)
+                except Exception as exc:
+                    logger.warning("Could not inspect player state: %s", type(exc).__name__)
                 captured = await self._wait_for_handler(timeout=45)
                 if not captured and self._last_error is None:
                     self._last_error = "player_post_not_captured"
@@ -293,6 +323,12 @@ class PotokenExtractor:
         # Schedule the CDP body lookup separately so that listener remains free
         # to receive the response to get_request_post_data().
         request = event.request
+        self._network_requests_seen += 1
+        # Do not retain query strings: they may contain short-lived credentials.
+        safe_path = request.url.split("?", 1)[0]
+        self._recent_network_paths.append(safe_path)
+        self._recent_network_paths = self._recent_network_paths[-15:]
+
         if PLAYER_URL_FRAGMENT not in request.url:
             return
 
