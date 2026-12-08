@@ -59,11 +59,11 @@ jobs:
 
       - name: Run generator container smoke test
         env:
-          IMAGE: ghcr.io/\${{ steps.lowercase.outputs.repository }}
-          IMAGE_TAG: \${{ steps.meta.outputs.version }}
+          IMAGE: ghcr.io/${{ steps.lowercase.outputs.repository }}
+          IMAGE_TAG: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          image="\${IMAGE}:\${IMAGE_TAG}"
+          image="${IMAGE}:${IMAGE_TAG}"
           docker pull "$image"
           docker run --detach --name yt-session-generator-smoke --publish 8080:8080 "$image"
 
@@ -117,7 +117,7 @@ jobs:
             exit 1
           fi
 
-          curl --silent --show-error --fail --request POST \\
+          curl --silent --show-error --fail --request POST \
             http://127.0.0.1:8080/get_pot --output /tmp/generator-session.json
 
           python3 - <<'PY'
