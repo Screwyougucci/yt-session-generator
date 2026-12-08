@@ -153,6 +153,9 @@ class PotokenExtractor:
     async def _update(self) -> None:
         self._last_attempt = int(time.time())
         self._last_error = None
+        self._network_requests_seen = 0
+        self._recent_network_paths.clear()
+        self._last_page_diagnostic = None
         self._player_requests_seen = 0
         self._player_post_requests_seen = 0
         self._invalid_payloads_seen = 0
@@ -234,7 +237,7 @@ class PotokenExtractor:
 
                 try:
                     self._last_page_diagnostic = await tab.evaluate(
-                        "JSON.stringify({url:location.href,title:document.title,readyState:document.readyState,"
+                        "JSON.stringify({url:location.origin+location.pathname,title:document.title,readyState:document.readyState,"
                         "bodyText:(document.body?.innerText||'').slice(0,500),"
                         "playerExists:!!document.querySelector('#movie_player'),"
                         "playButtonExists:!!document.querySelector('#movie_player .ytp-large-play-button'),"
