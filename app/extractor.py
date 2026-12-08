@@ -190,7 +190,7 @@ class PotokenExtractor:
                 # a Wayland compositor that may not have a usable output.
                 browser = await zd.start(
                     headless=True,
-                    no_sandbox=True,
+                    sandbox=False,
                     browser_executable_path=self.browser_path or None,
                     user_data_dir=self.profile_path,
                     browser_args=[
