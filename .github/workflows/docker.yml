@@ -15,7 +15,7 @@ permissions:
 jobs:
   build:
     name: build docker image
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
 
     steps:
       - name: Convert repository to lowercase
@@ -45,12 +45,12 @@ jobs:
             type=ref,event=branch
             type=sha
 
-      - name: Build docker image
+      - name: Build and publish AMD64 test image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          platforms: linux/arm64,linux/amd64
+          platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=${{ steps.lowercase.outputs.repository }}:buildcache
