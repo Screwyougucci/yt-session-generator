@@ -56,6 +56,7 @@ class PotokenExtractor:
         self._network_requests_seen = 0
         self._recent_network_paths: list[str] = []
         self._last_page_diagnostic: Optional[str] = None
+        self._last_player_state: Optional[str] = None
         self._player_requests_seen = 0
         self._player_post_requests_seen = 0
         self._invalid_payloads_seen = 0
@@ -74,6 +75,7 @@ class PotokenExtractor:
             "network_requests_seen": self._network_requests_seen,
             "recent_network_paths": self._recent_network_paths[-15:],
             "last_page_diagnostic": self._last_page_diagnostic,
+            "last_player_state": self._last_player_state,
             "player_requests_seen": self._player_requests_seen,
             "player_post_requests_seen": self._player_post_requests_seen,
             "invalid_payloads_seen": self._invalid_payloads_seen,
@@ -156,6 +158,7 @@ class PotokenExtractor:
         self._network_requests_seen = 0
         self._recent_network_paths.clear()
         self._last_page_diagnostic = None
+        self._last_player_state = None
         self._player_requests_seen = 0
         self._player_post_requests_seen = 0
         self._invalid_payloads_seen = 0
@@ -278,14 +281,24 @@ class PotokenExtractor:
 
                 logger.info("YouTube play control clicked; waiting for player POST")
                 try:
-                    player_state = await tab.evaluate(
-                        "JSON.stringify({videoReadyState:document.querySelector('video')?.readyState,"
-                        "videoError:document.querySelector('video')?.error?.code||null,"
-                        "playerClass:document.querySelector('#movie_player')?.className||null,"
-                        "playerError:document.querySelector('.ytp-error')?.innerText||null})"
+                    # Some headless sessions expose the play control but do not
+                    # start playback from the initial click alone. Invoke the
+                    # player's own API as a second, explicit play attempt.
+                    self._last_player_state = await tab.evaluate(
+                        "(() => { const p=document.querySelector('#movie_player');"
+                        "const v=document.querySelector('video');"
+                        "try { p?.playVideo?.(); } catch(e) {}"
+                        "try { const r=v?.play?.(); if(r?.catch) r.catch(()=>{}); } catch(e) {}"
+                        "return JSON.stringify({videoIdPresent:new URLSearchParams(location.search).has('v'),"
+                        "videoReadyState:v?.readyState??null,videoPaused:v?.paused??null,"
+                        "videoError:v?.error?.code??null,playerClass:p?.className??null,"
+                        "playerError:document.querySelector('.ytp-error')?.innerText??null,"
+                        "playButtonLabel:document.querySelector('#movie_player .ytp-large-play-button')?.getAttribute('aria-label')??null});"
+                        "})()"
                     )
-                    logger.info("YouTube player state after click: %s", player_state)
+                    logger.warning("YouTube player state after play attempt: %s", self._last_player_state)
                 except Exception as exc:
+                    self._last_player_state = f"player_state_failed:{type(exc).__name__}"
                     logger.warning("Could not inspect player state: %s", type(exc).__name__)
                 captured = await self._wait_for_handler(timeout=45)
                 if not captured and self._last_error is None:
