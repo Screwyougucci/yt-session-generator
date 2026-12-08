@@ -285,10 +285,13 @@ class PotokenExtractor:
         logger.info("token capture and validation completed")
         return True
 
-    async def _send_handler(
+    def _send_handler(
         self,
         event: zd.cdp.network.RequestWillBeSent,
     ) -> None:
+        # Zendriver awaits async event handlers inside its websocket listener.
+        # Schedule the CDP body lookup separately so that listener remains free
+        # to receive the response to get_request_post_data().
         request = event.request
         if PLAYER_URL_FRAGMENT not in request.url:
             return
@@ -298,38 +301,52 @@ class PotokenExtractor:
             return
 
         self._player_post_requests_seen += 1
-        post_data = getattr(request, "post_data", None)
+        self._loop.create_task(self._process_player_request(event))
 
-        # Some Chromium/CDP versions omit postData from RequestWillBeSent.
-        # Ask CDP for the body by request ID rather than silently discarding it.
-        if not post_data and self._active_tab is not None:
-            try:
-                post_data = await self._active_tab.send(
-                    zd.cdp.network.get_request_post_data(event.request_id)
-                )
-            except Exception as exc:
+    async def _process_player_request(
+        self,
+        event: zd.cdp.network.RequestWillBeSent,
+    ) -> None:
+        try:
+            request = event.request
+            post_data = getattr(request, "post_data", None)
+
+            # Some Chromium/CDP versions omit postData from RequestWillBeSent.
+            # This runs outside the event listener so its CDP response can be read.
+            if not post_data and self._active_tab is not None:
+                try:
+                    post_data = await self._active_tab.send(
+                        zd.cdp.network.get_request_post_data(event.request_id)
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "player POST was observed but its body could not be read: %s",
+                        type(exc).__name__,
+                    )
+
+            token_info, reason = self._parse_token_payload(post_data)
+            if token_info is None:
+                self._invalid_payloads_seen += 1
+                self._last_error = f"player_payload_rejected:{reason}"
                 logger.warning(
-                    "player POST was observed but its body could not be read: %s",
-                    type(exc).__name__,
+                    "player POST did not contain a valid token: %s",
+                    reason,
                 )
+                return
 
-        token_info, reason = self._parse_token_payload(post_data)
-        if token_info is None:
-            self._invalid_payloads_seen += 1
-            self._last_error = f"player_payload_rejected:{reason}"
-            logger.warning("player POST did not contain a valid token: %s", reason)
-            return
-
-        self._token_info = token_info
-        self._last_success = token_info.updated
-        self._last_error = None
-        # Never log poToken or visitor_data values.
-        logger.info(
-            "token captured and validated (poToken_length=%d visitor_data_length=%d)",
-            len(token_info.potoken),
-            len(token_info.visitor_data),
-        )
-        self._extraction_done.set()
+            self._token_info = token_info
+            self._last_success = token_info.updated
+            self._last_error = None
+            # Never log poToken or visitor_data values.
+            logger.info(
+                "token captured and validated (poToken_length=%d visitor_data_length=%d)",
+                len(token_info.potoken),
+                len(token_info.visitor_data),
+            )
+            self._extraction_done.set()
+        except Exception as exc:
+            self._last_error = f"player_request_processing_failed:{type(exc).__name__}"
+            logger.exception("failed processing captured YouTube player request")
 
     async def _response_handler(
         self,
