@@ -14,10 +14,10 @@ logger = logging.getLogger("extractor")
 logger.setLevel(logging.INFO)
 
 PLAYER_URL_FRAGMENT = "/youtubei/v1/player"
-EMBED_URL = (
-    "https://www.youtube.com/embed/jNQXAC9IVRw"
-    "?autoplay=0&playsinline=1&enablejsapi=1&rel=0"
-)
+# Navigate to the canonical watch page rather than opening /embed directly.
+# A top-level watch navigation supplies YouTube's expected browser context and
+# avoids Error 153 ("missing HTTP Referer or equivalent identification").
+WATCH_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 MIN_PO_TOKEN_LENGTH = 160
 
 
@@ -231,9 +231,9 @@ class PotokenExtractor:
                 )
                 logger.info("CDP Network domain enabled; capture listeners ready")
 
-                logger.info("opening YouTube embedded player")
-                await tab.get(EMBED_URL)
-                logger.info("YouTube embed navigation completed")
+                logger.info("opening YouTube watch page")
+                await tab.get(WATCH_URL)
+                logger.info("YouTube watch-page navigation completed")
 
                 try:
                     self._last_page_diagnostic = await tab.evaluate(
@@ -243,10 +243,10 @@ class PotokenExtractor:
                         "playButtonExists:!!document.querySelector('#movie_player .ytp-large-play-button'),"
                         "videoExists:!!document.querySelector('video')})"
                     )
-                    logger.info("YouTube embed page diagnostic: %s", self._last_page_diagnostic)
+                    logger.info("YouTube watch-page diagnostic: %s", self._last_page_diagnostic)
                 except Exception as exc:
                     self._last_page_diagnostic = f"page_diagnostic_failed:{type(exc).__name__}"
-                    logger.warning("Could not inspect YouTube embed page: %s", type(exc).__name__)
+                    logger.warning("Could not inspect YouTube watch page: %s", type(exc).__name__)
 
                 player_clicked = await self._click_on_player(tab)
                 if not player_clicked:
