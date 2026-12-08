@@ -114,6 +114,8 @@ jobs:
 
           if [ "$token_ready" -ne 1 ]; then
             echo "::error::Chromium did not generate a validated token within 120 seconds."
+            echo "Final extractor diagnostics (safe fields only):"
+            curl --silent --show-error http://127.0.0.1:8080/health | python3 -m json.tool || true
             exit 1
           fi
 
