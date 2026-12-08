@@ -185,14 +185,15 @@ class PotokenExtractor:
 
             try:
                 logger.info("starting Chromium")
+                # Railway and CI containers do not provide a physical display.
+                # Use Chromium's native headless mode instead of binding it to
+                # a Wayland compositor that may not have a usable output.
                 browser = await zd.start(
-                    headless=False,
+                    headless=True,
                     no_sandbox=True,
                     browser_executable_path=self.browser_path or None,
                     user_data_dir=self.profile_path,
                     browser_args=[
-                        "--enable-features=UseOzonePlatform",
-                        "--ozone-platform=wayland",
                         "--disable-dev-shm-usage",
                         "--disable-notifications",
                         "--disable-popup-blocking",
