@@ -234,8 +234,27 @@ class PotokenExtractor:
 
                 logger.info("opening YouTube watch page")
                 await tab.get(WATCH_URL)
-                logger.info("YouTube watch-page navigation completed")
 
+                # Navigation can return while YouTube is still building the
+                # watch-page DOM. Wait for the actual player rather than
+                # attempting selectors against an empty loading document.
+                player_ready = False
+                for _ in range(30):
+                    try:
+                        player_ready = bool(
+                            await tab.evaluate(
+                                "!!document.querySelector('#movie_player')"
+                            )
+                        )
+                    except Exception:
+                        player_ready = False
+                    if player_ready:
+                        break
+                    await asyncio.sleep(1)
+
+                logger.info(
+                    "YouTube watch-page player DOM ready: %s", player_ready
+                )
                 try:
                     self._last_page_diagnostic = await tab.evaluate(
                         "JSON.stringify({url:location.origin+location.pathname,title:document.title,readyState:document.readyState,"
