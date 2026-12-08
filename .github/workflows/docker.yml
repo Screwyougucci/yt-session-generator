@@ -57,20 +57,83 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Make the test package public
+      - name: Run generator container smoke test
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGE_OWNER: ${{ github.repository_owner }}
-          PACKAGE_NAME: yt-session-generator
+          IMAGE: ghcr.io/\${{ steps.lowercase.outputs.repository }}
+          IMAGE_TAG: \${{ steps.meta.outputs.version }}
         run: |
-          curl --fail-with-body --silent --show-error \
-            --request PATCH \
-            --header "Accept: application/vnd.github+json" \
-            --header "Authorization: Bearer ${GH_TOKEN}" \
-            --header "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/user/packages/container/${PACKAGE_NAME}/visibility" \
-            --data '{"visibility":"public"}' \
-            || {
-              echo "::error::Image was published but package visibility could not be set automatically."
-              exit 1
-            }
+          set -euo pipefail
+          image="\${IMAGE}:\${IMAGE_TAG}"
+          docker pull "$image"
+          docker run --detach --name yt-session-generator-smoke --publish 8080:8080 "$image"
+
+          cleanup() {
+            result=$?
+            if [ "$result" -ne 0 ]; then
+              echo "::group::Generator container logs"
+              docker logs yt-session-generator-smoke 2>&1 | tail -n 160 || true
+              echo "::endgroup::"
+            fi
+            docker rm --force yt-session-generator-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # Wait for the FastAPI process and health endpoint.
+          health_ready=0
+          for attempt in $(seq 1 60); do
+            if curl --silent --show-error --fail http://127.0.0.1:8080/health --output /tmp/generator-health.json; then
+              health_ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$health_ready" -ne 1 ]; then
+            echo "::error::The container did not become healthy within 120 seconds."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json
+          with open("/tmp/generator-health.json", encoding="utf-8") as f:
+              health = json.load(f)
+          assert health.get("status") == "ok", health
+          print("Health endpoint passed; initial token_ready =", health.get("token_ready"))
+          PY
+
+          # Wait up to 120 seconds for an actual YouTube-bound token.
+          token_ready=0
+          for attempt in $(seq 1 60); do
+            curl --silent --show-error --fail http://127.0.0.1:8080/health --output /tmp/generator-health.json
+            if python3 -c 'import json,sys; sys.exit(0 if json.load(open("/tmp/generator-health.json")).get("token_ready") is True else 1)'; then
+              token_ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$token_ready" -ne 1 ]; then
+            echo "::error::Chromium did not generate a validated token within 120 seconds."
+            exit 1
+          fi
+
+          curl --silent --show-error --fail --request POST \\
+            http://127.0.0.1:8080/get_pot --output /tmp/generator-session.json
+
+          python3 - <<'PY'
+          import json
+          with open("/tmp/generator-session.json", encoding="utf-8") as f:
+              session = json.load(f)
+          assert isinstance(session.get("updated"), int), "updated must be an integer"
+          assert isinstance(session.get("potoken"), str) and len(session["potoken"]) >= 160, "poToken missing/too short"
+          assert isinstance(session.get("visitor_data"), str) and len(session["visitor_data"]) >= 20, "visitor_data missing/too short"
+          print(
+              "POST /get_pot passed:",
+              "poToken length =", len(session["potoken"]),
+              "visitor_data length =", len(session["visitor_data"]),
+              "updated =", session["updated"],
+          )
+          PY
+
+      - name: Note image visibility
+        run: echo "::warning::GHCR image is private by default; switch the package to Public in Package settings before using it as a Railway image source."
