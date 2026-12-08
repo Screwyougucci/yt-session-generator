@@ -116,8 +116,17 @@ class PotokenExtractor:
 
         try:
             payload = json.loads(post_data)
-        except (json.JSONDecodeError, TypeError):
-            return None, "invalid_json"
+        except TypeError:
+            return None, f"invalid_json_type:{type(post_data).__name__}"
+        except json.JSONDecodeError:
+            # YouTube may prefix JSON with the standard XSSI guard.
+            if isinstance(post_data, str) and post_data.startswith(")]}'"):
+                try:
+                    payload = json.loads(post_data[4:].lstrip("\\n\\r\\t "))
+                except json.JSONDecodeError:
+                    return None, "invalid_json"
+            else:
+                return None, "invalid_json"
 
         if not isinstance(payload, dict):
             return None, "invalid_payload_type"
