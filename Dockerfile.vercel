@@ -1,0 +1,30 @@
+FROM debian:sid-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PORT=8080 \
+    BIND_ADDRESS=0.0.0.0 \
+    BROWSER_PATH=/usr/bin/chromium \
+    TOKEN_UPDATE_INTERVAL_SECONDS=300 \
+    XDG_RUNTIME_DIR=/tmp
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       chromium \
+       ca-certificates \
+       fonts-liberation \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+RUN uv python install 3.13 \
+    && uv sync --frozen --no-dev
+
+COPY app ./app
+
+EXPOSE 8080
+
+CMD ["/app/.venv/bin/python", "-m", "app.main"]
